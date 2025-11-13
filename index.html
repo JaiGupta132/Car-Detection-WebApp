@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Road Guardian (Live Camera Object Detection)</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load TensorFlow.js and COCO-SSD Model for Object Detection -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+    <!-- Use Inter font family -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f7f7;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+        .app-card {
+            max-width: 400px;
+            width: 95%;
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 0 10px -5px rgba(0, 0, 0, 0.04);
+            position: relative;
+        }
+        /* Camera/Canvas Container */
+        #cameraContainer {
+            position: relative;
+            width: 100%;
+            height: 220px; /* Fixed height for video/canvas */
+            overflow: hidden;
+            background-color: #333;
+        }
+        #cameraContainer video, #cameraContainer canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover; /* Ensures video fills container */
+            z-index: 10;
+        }
+        #detectionCanvas {
+            z-index: 20;
+        }
+
+        /* Toast Notification Styling */
+        #toastContainer {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            max-width: 90%;
+            z-index: 100;
+        }
+        .toast {
+            transition: opacity 0.3s, transform 0.3s;
+            transform: translateY(20px);
+            opacity: 0;
+        }
+        .toast.show {
+            transform: translateY(0);
+            opacity: 1;
+        }
+
+        /* Alarm Overlay Styling (Full Screen Lock) */
+        #collisionAlarm {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(255, 0, 0, 0.95); /* Semi-transparent RED */
+            z-index: 200;
+            display: none;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            animation: pulse-red 0.5s infinite alternate;
+        }
+
+        @keyframes pulse-red {
+            0% { box-shadow: 0 0 10px rgba(255, 255, 255, 0.5); }
+            100% { box-shadow: 0 0 30px rgba(255, 255, 255, 1); }
+        }
+        .data-value {
+             font-weight: 600;
+             word-break: break-all;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- CRITICAL ALARM OVERLAY (Simulates App Lock) -->
+    <div id="collisionAlarm" class="p-6">
+        <!-- Warning Icon -->
+        <svg xmlns="http://www.w3.org/2000/svg" class="h-24 w-24 text-white mb-6 animate-pulse" viewBox="0 0 24 24" fill="currentColor">
+            <path fill-rule="evenodd" d="M9.401 3.003c1.155-2 4.043-2 5.197 0l7.355 12.786c1.144 1.984-.239 4.414-2.596 4.414H4.642c-2.357 0-3.74-2.43-2.596-4.414L9.4 3.003zM12 8.25a.75.75 0 01.75.75v3.75a.75.75 0 01-1.5 0V9a.75.75 0 01.75-.75zm0 8.25a.75.75 0 100-1.5.75.75 0 000 1.5z" clip-rule="evenodd" />
+        </svg>
+        <h2 class="text-5xl font-extrabold text-white mb-4 uppercase">STOP!</h2>
+        <p class="text-2xl font-semibold text-white mb-8">DANGER: OBJECT/VEHICLE DETECTED TOO CLOSE (AI TRACING)</p>
+        <p class="text-lg text-white">Your distraction has been blocked. Look up immediately!</p>
+
+        <!-- Button to stop the alarm/dismiss the lock -->
+        <button onclick="window.dismissAlarm()" class="mt-10 py-3 px-8 bg-white text-red-600 font-bold rounded-full shadow-lg hover:bg-gray-200 transition">
+            I AM SAFE (Dismiss Alarm)
+        </button>
+    </div>
+
+    <!-- Main Application Content -->
+    <div id="app" class="app-card bg-white rounded-xl overflow-hidden">
+         <!-- Camera and Detection UI (Top Section) -->
+        <div id="cameraContainer" class="bg-gray-800">
+            <video id="webcam" autoplay muted playsinline></video>
+            <canvas id="detectionCanvas"></canvas>
+            <div id="loadingOverlay" class="absolute inset-0 flex items-center justify-center bg-gray-900 bg-opacity-70 z-30">
+                <p id="loadingText" class="text-white font-semibold text-lg animate-pulse">
+                    Loading AI Model...
+                </p>
+            </div>
+        </div>
+
+        <!-- Header -->
+        <header class="bg-indigo-600 p-3 flex items-center justify-between shadow-lg">
+            <div class="flex items-center">
+                <!-- Icon: Shield -->
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 text-white mr-2" viewBox="0 0 24 24" fill="currentColor">
+                    <path fill-rule="evenodd" d="M12 2.25c-5.385 0-9.75 4.365-9.75 9.75s4.365 9.75 9.75 9.75 9.75-4.365 9.75-9.75S17.385 2.25 12 2.25zM12.75 6a.75.75 0 00-1.5 0v6.273l-2.222-2.222a.75.75 0 10-1.06 1.06l3.5 3.5a.75.75 0 001.06 0l3.5-3.5a.75.75 0 00-1.06-1.06l-2.222 2.222V6z" clip-rule="evenodd" />
+                </svg>
+                <h1 class="text-xl font-bold text-white">Road Guardian (Live)</h1>
+            </div>
+            <span id="authStatus" class="text-sm font-medium text-indigo-200">Auth...</span>
+        </header>
+
+        <main class="p-6 space-y-4">
+
+            <!-- Real-Time Status Monitor -->
+            <div class="bg-gray-100 p-4 rounded-lg text-center">
+                <p class="text-sm text-gray-500 font-semibold mb-1">CURRENT MODE</p>
+                <p id="currentMode" class="text-4xl font-extrabold text-gray-800 transition-colors duration-300">NORMAL MODE</p>
+                <p id="safeModeIndicator" class="text-base font-medium mt-1">Waiting for GPS...</p>
+
+                <!-- Automatic Speed Display -->
+                <p class="text-sm font-semibold mt-2 text-green-700">Live Speed: <span id="speedValue" class="text-lg font-extrabold">0.0</span> km/h</p>
+            </div>
+            
+            <!-- AI/CV Detection Status -->
+            <div class="bg-white p-4 rounded-lg border border-gray-200">
+                <h2 class="text-lg font-semibold text-gray-700 border-b pb-2 mb-3">AI (Camera) Detection Status</h2>
+                 <p id="roadDistanceIndicator" class="text-sm font-medium text-indigo-700"></p>
+                 <p id="carProximityIndicator" class="text-sm font-medium mt-1 text-red-600">
+                    AI Status: <span id="aiStatus" class="font-bold text-red-600">OFF (Not in Safe Mode)</span>
+                 </p>
+                 <p class="text-sm text-gray-500 mt-1">
+                    Detected Object: <span id="detectedObject" class="font-bold text-gray-700">None</span>
+                 </p>
+            </div>
+
+            <!-- Sensor Simulation Controls -->
+            <div class="bg-white p-4 rounded-lg border border-gray-200 space-y-4">
+                <h2 class="text-lg font-semibold text-gray-700 border-b pb-2 mb-3">Manual Sensor Simulation</h2>
+
+                <!-- Internal Proximity Sensor Simulation -->
+                <div>
+                    <label for="proximityInput" class="block text-sm font-medium text-gray-700 mb-1">SIMULATED Internal Proximity: <span id="proximityValue">10</span> m</label>
+                    <input type="range" id="proximityInput" min="0" max="10" value="10" step="0.5" class="w-full h-2 bg-red-100 rounded-lg appearance-none cursor-pointer range-lg">
+                    <p class="text-xs text-red-600 mt-1 font-semibold">CRITICAL ZONE: <= 2m (Internal) or AI-Detected</p>
+                </div>
+            </div>
+
+            <!-- Action: Simulate Distraction -->
+            <button id="simulateCallBtn" class="w-full py-3 px-4 bg-red-500 hover:bg-red-600 text-white font-semibold rounded-lg transition duration-150 shadow-md hover:shadow-lg focus:outline-none focus:ring-4 focus:ring-red-500 focus:ring-opacity-50">
+                Simulate Incoming Call
+            </button>
+            <p id="cooldownIndicator" class="text-center text-sm font-medium text-gray-500"></p>
+
+            <!-- Auto-Reply Message Configuration (Firestore) -->
+            <div class="bg-white p-4 rounded-lg border border-gray-200 space-y-3">
+                <h2 class="text-lg font-semibold text-gray-700">Auto-Reply Configuration (DB)</h2>
+                <textarea id="autoReplyMessage" rows="3" class="w-full p-2 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 text-sm" placeholder="e.g., I am driving right now, will call back later."></textarea>
+                <button id="saveMessageBtn" class="w-full py-2 bg-indigo-500 hover:bg-indigo-600 text-white font-medium rounded-lg text-sm transition duration-150">
+                    Save Custom Message
+                </button>
+                <p id="saveStatus" class="text-xs text-center pt-1"></p>
+                <p class="text-xs text-gray-500 mt-2">
+                    *User ID: <span id="userIdDisplay" class="font-mono text-indigo-700">...</span>
+                </p>
+            </div>
+
+            <!-- Message Box (For Auto-Reply Confirmation) -->
+            <div id="messageBox" class="hidden fixed inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center p-4 z-50 transition-opacity duration-300">
+                <div class="bg-white p-6 rounded-xl shadow-2xl max-w-sm w-full space-y-4">
+                    <h3 id="messageTitle" class="text-xl font-bold text-red-600"></h3>
+                    <p id="messageContent" class="text-gray-700"></p>
+                    <button onclick="document.getElementById('messageBox').classList.add('hidden')" class="w-full py-2 bg-indigo-600 text-white font-semibold rounded-lg hover:bg-indigo-700 transition">
+                        Close
+                    </button>
+                </div>
+            </div>
+
+        </main>
+    </div>
+
+    <!-- Toast Notification Container (for system-like pop notifications) -->
+    <div id="toastContainer"></div>
+
+    <!-- Firebase SDKs and App Logic -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Set Firebase logging level to Debug
+        setLogLevel('Debug');
+
+        // Global Firebase variables (MANDATORY USE)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db;
+        let auth;
+        let userId = null;
+        let isAuthReady = false;
+
+        // --- UI Elements ---
+        const currentModeEl = document.getElementById('currentMode');
+        const safeModeIndicatorEl = document.getElementById('safeModeIndicator');
+        const roadDistanceIndicatorEl = document.getElementById('roadDistanceIndicator');
+        const speedValueEl = document.getElementById('speedValue');
+        const proximityInput = document.getElementById('proximityInput');
+        const proximityValueEl = document.getElementById('proximityValue');
+        const carProximityIndicatorEl = document.getElementById('carProximityIndicator');
+        const aiStatusEl = document.getElementById('aiStatus');
+        const detectedObjectEl = document.getElementById('detectedObject');
+        const simulateCallBtn = document.getElementById('simulateCallBtn');
+        const autoReplyMessageEl = document.getElementById('autoReplyMessage');
+        const saveMessageBtn = document.getElementById('saveMessageBtn');
+        const saveStatusEl = document.getElementById('saveStatus');
+        const userIdDisplayEl = document.getElementById('userIdDisplay');
+        const authStatusEl = document.getElementById('authStatus');
+        const cooldownIndicatorEl = document.getElementById('cooldownIndicator');
+        const collisionAlarmEl = document.getElementById('collisionAlarm');
+
+        // --- Camera & Canvas Elements ---
+        const video = document.getElementById('webcam');
+        const canvas = document.getElementById('detectionCanvas');
+        const ctx = canvas.getContext('2d');
+        const loadingOverlay = document.getElementById('loadingOverlay');
+        const loadingTextEl = document.getElementById('loadingText');
+
+        // --- App State ---
+        let currentMode = 'NORMAL';
+        let autoReplyText = 'I am currently in Safe Mode and cannot answer. I will call you back later.';
+        let autoReplyCooldown = false; 
+        const COOLDOWN_DURATION_MS = 15000; 
+        let isAlarmActive = false;
+        let userSpeedKPH = 0.0;
+        let userLatitude = 0.0;
+        let userLongitude = 0.0;
+
+        // --- AI/CV State ---
+        let aiModel = null;
+        const OBJECTS_OF_INTEREST = ['car', 'truck', 'person', 'bus'];
+        let detectionLoopActive = false;
+        let criticalDetection = null;
+
+        // --- Config ---
+        const DRIVING_SPEED_THRESHOLD = 15; // km/h
+        const WALKING_MIN_SPEED = 1; // km/h
+        const ROAD_NEAR_THRESHOLD = 100; // meters 
+        const INTERNAL_PROXIMITY_M = 2.0; // Phone sensor distance
+        const MIN_DETECTION_CONFIDENCE = 0.6; // Confidence for detection
+        
+        // --- Firebase Initialization and Auth ---
+
+        try {
+            const app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+
+            onAuthStateChanged(auth, async (user) => {
+                if (user) {
+                    userId = user.uid;
+                    isAuthReady = true;
+                    authStatusEl.textContent = 'Signed In';
+                    userIdDisplayEl.textContent = userId;
+                    console.log("Firebase Auth Ready. User ID:", userId);
+                    startFirestoreListeners();
+                } else {
+                    if (initialAuthToken) {
+                        await signInWithCustomToken(auth, initialAuthToken);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                }
+            });
+
+        } catch (error) {
+            console.error("Firebase Initialization Failed:", error);
+            authStatusEl.textContent = 'Auth Failed';
+            showMessageBox('Error', 'Firebase shuru nahi ho paya. (Failed to initialize Firebase).');
+        }
+
+        // --- Firestore Data Handling (Same as before) ---
+
+        function getSettingsDocRef(uid) {
+            // Private data storage path
+            return doc(db, 'artifacts', appId, 'users', uid, 'settings', 'road_guardian_config');
+        }
+
+        function startFirestoreListeners() {
+            if (!isAuthReady || !userId || !db) return;
+            const settingsRef = getSettingsDocRef(userId);
+            onSnapshot(settingsRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    if (data.autoReply) {
+                        autoReplyText = data.autoReply;
+                        autoReplyMessageEl.value = autoReplyText;
+                        saveStatusEl.textContent = 'Message database se load ho gaya.';
+                        saveStatusEl.className = 'text-xs text-center pt-1 text-green-600';
+                    }
+                } else {
+                    autoReplyMessageEl.value = autoReplyText;
+                }
+            }, (error) => {
+                console.error("Error listening to settings:", error);
+                saveStatusEl.textContent = 'Settings load karne mein error aayi.';
+                saveStatusEl.className = 'text-xs text-center pt-1 text-red-600';
+            });
+        }
+
+        async function saveCustomMessage() {
+            if (!isAuthReady || !userId || !db) {
+                showMessageBox('Error', 'Authentication taiyaar nahi hai. Message save nahi ho sakta.');
+                return;
+            }
+            const message = autoReplyMessageEl.value.trim();
+            if (!message) {
+                saveStatusEl.textContent = 'Message khaali nahi ho sakta.';
+                saveStatusEl.className = 'text-xs text-center pt-1 text-red-500';
+                return;
+            }
+            const settingsRef = getSettingsDocRef(userId);
+            saveStatusEl.textContent = 'Save ho raha hai...';
+            saveStatusEl.className = 'text-xs text-center pt-1 text-yellow-600';
+            try {
+                await setDoc(settingsRef, {
+                    autoReply: message,
+                    lastUpdated: new Date().toISOString()
+                }, { merge: true });
+                saveStatusEl.textContent = 'Message successfully save ho gaya!';
+                saveStatusEl.className = 'text-xs text-center pt-1 text-green-600';
+            } catch (error) {
+                console.error("Error saving message:", error);
+                saveStatusEl.textContent = `Saving mein error: ${error.message}`;
+                saveStatusEl.className = 'text-xs text-center pt-1 text-red-600';
+            }
+        }
+        saveMessageBtn.addEventListener('click', saveCustomMessage);
+
+        // --- Distance Calculation Utilities (Same as before) ---
+        
+        function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
+            const R = 6371e3; // metres
+            const φ1 = lat1 * Math.PI/180; 
+            const φ2 = lat2 * Math.PI/180;
+            const Δφ = (lat2-lat1) * Math.PI/180;
+            const Δλ = (lon2-lon1) * Math.PI/180;
+
+            const a = Math.sin(Δφ/2) * Math.sin(Δφ/2) +
+                      Math.cos(φ1) * Math.cos(φ2) *
+                      Math.sin(Δλ/2) * Math.sin(Δλ/2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+
+            return R * c; // Distance in meters
+        }
+
+        function simulateRoadDistance(lat, lon) {
+            // Fixed point in Delhi/NCR area
+            const ROAD_LAT = 28.625; 
+            const ROAD_LON = 77.373; 
+            return calculateDistanceMeters(lat, lon, ROAD_LAT, ROAD_LON);
+        }
+
+        // --- TensorFlow.js (AI) Logic ---
+
+        async function loadModel() {
+            try {
+                loadingTextEl.textContent = "AI Model load ho raha hai...";
+                // Load the COCO-SSD model (using a lightweight version for better performance)
+                aiModel = await cocoSsd.load({base: 'lite_mobilenet_v2'});
+                loadingTextEl.textContent = "AI Model successfully load ho gaya!";
+                setTimeout(() => loadingOverlay.style.display = 'none', 1000);
+                showToastNotification('AI Ready', 'Live Object Detection Engine Ready.', 'bg-green-700', 3000);
+            } catch (error) {
+                console.error("AI Model Load Failed:", error);
+                loadingTextEl.textContent = "Error: AI Model load nahi ho paya.";
+                showMessageBox('AI Error', 'TensorFlow Model load nahi ho paya. Camera detection kaam nahi karegi. Console dekhein.');
+            }
+        }
+
+        function drawBox(prediction, videoWidth, videoHeight) {
+            const [x, y, width, height] = prediction.bbox;
+            
+            // Adjust coordinates to canvas size
+            const scaleX = canvas.width / videoWidth;
+            const scaleY = canvas.height / videoHeight;
+            
+            const drawX = x * scaleX;
+            const drawY = y * scaleY;
+            const drawWidth = width * scaleX;
+            const drawHeight = height * scaleY;
+
+            ctx.strokeStyle = '#FF0000';
+            ctx.lineWidth = 4;
+            ctx.strokeRect(drawX, drawY, drawWidth, drawHeight);
+
+            ctx.fillStyle = '#FF0000';
+            const text = `${prediction.class} (${Math.round(prediction.score * 100)}%)`;
+            const textX = drawX;
+            const textY = drawY > 10 ? drawY - 5 : 10;
+            ctx.font = '14px Arial';
+            ctx.fillText(text, textX, textY);
+        }
+
+        // Simulates distance based on the object's size and position in the frame.
+        function getSimulatedDistance(bbox) {
+            const [x, y, width, height] = bbox;
+            const frameArea = video.clientWidth * video.clientHeight;
+            const objectArea = width * height;
+            
+            // Percentage of the frame the object takes up (larger % = closer)
+            const areaRatio = objectArea / frameArea; 
+            
+            // If object takes up more than 10% of the screen, it's very close (e.g., < 5m)
+            let distance;
+            if (areaRatio > 0.15) { 
+                distance = (1 - areaRatio) * 15; // 0m to 12.75m range
+            } else if (areaRatio > 0.05) {
+                 distance = (1 - areaRatio) * 30; // 5m to 28.5m range
+            } else {
+                distance = (1 - areaRatio) * 50; // farther
+            }
+            
+            // Clamp minimum distance to 1m
+            return Math.max(1, distance);
+        }
+
+        async function detectObjects() {
+            if (!aiModel || !detectionLoopActive || isAlarmActive) {
+                // Clear the canvas if the loop is not active
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                detectedObjectEl.textContent = 'None';
+                requestAnimationFrame(detectObjects); // Keep the loop running for re-activation
+                return; 
+            }
+            
+            // Run detection
+            const predictions = await aiModel.detect(video);
+            
+            // Clear canvas before drawing new detections
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            criticalDetection = null;
+
+            for (const prediction of predictions) {
+                // Check if the object is relevant and confident enough
+                if (OBJECTS_OF_INTEREST.includes(prediction.class) && prediction.score >= MIN_DETECTION_CONFIDENCE) {
+                    
+                    drawBox(prediction, video.videoWidth, video.videoHeight);
+                    
+                    const simulatedDistance = getSimulatedDistance(prediction.bbox);
+                    
+                    // Check for critical proximity (<= 10 meters simulated)
+                    if (simulatedDistance <= 10) {
+                        criticalDetection = {
+                            object: prediction.class,
+                            distance: simulatedDistance,
+                        };
+                        break; // Stop checking after the first critical detection
+                    }
+                }
+            }
+
+            // Update UI with the detection status
+            if (criticalDetection) {
+                detectedObjectEl.textContent = `${criticalDetection.object} (CRITICAL: ${criticalDetection.distance.toFixed(1)}m)`;
+                detectedObjectEl.classList.add('text-red-600', 'font-extrabold');
+                carProximityIndicatorEl.textContent = `AI Status: DANGER (${criticalDetection.object} detected)`;
+                
+            } else if (predictions.length > 0) {
+                detectedObjectEl.textContent = `${predictions[0].class} detected...`;
+                detectedObjectEl.classList.remove('text-red-600', 'font-extrabold');
+                carProximityIndicatorEl.textContent = `AI Status: Tracking Objects...`;
+            } else {
+                 detectedObjectEl.textContent = `None`;
+                 carProximityIndicatorEl.textContent = `AI Status: Clear Vision`;
+            }
+
+            // After detection, check the mode
+            updateMode(); 
+
+            // Schedule the next frame
+            requestAnimationFrame(detectObjects);
+        }
+
+        // --- Core App Logic (Mode Detection) ---
+
+        const MODE_CONFIG = {
+            NORMAL: { color: 'text-gray-800', indicator: 'No immediate risk detected.', safeMode: false },
+            WALKING: { color: 'text-yellow-600', indicator: 'Safe Mode ACTIVE: Crossing road/distracted.', safeMode: true },
+            DRIVING: { color: 'text-red-600', indicator: 'Safe Mode ACTIVE: Vehicle speed detected.', safeMode: true },
+            CRITICAL_ALARM: { color: 'text-red-800', indicator: 'CRITICAL: Collision imminent! Lockout active.', safeMode: true }
+        };
+        
+
+        function updateMode() {
+            // Do not update mode if alarm is active
+            if (isAlarmActive) return;
+
+            const calculatedSpeed = userSpeedKPH;
+            const internalProximity = parseFloat(proximityInput.value);
+
+            // --- Run All Logic Checks ---
+
+            const roadDistance = simulateRoadDistance(userLatitude, userLongitude);
+            const isNearRoad = roadDistance < ROAD_NEAR_THRESHOLD; 
+            
+            // 1. Car/Object Proximity Check (Based on Live AI Detection)
+            const isCarDanger = !!criticalDetection;
+            let dangerSource = 'Internal Proximity';
+            
+            if (isCarDanger) {
+                 dangerSource = `AI Detected: ${criticalDetection.object} @ ${criticalDetection.distance.toFixed(1)}m`;
+            }
+
+            // 2. Internal Proximity Check 
+            const isInternalDanger = internalProximity < INTERNAL_PROXIMITY_M;
+
+            // --- Determine New Mode ---
+            let newMode = 'NORMAL';
+            let enableAI = false;
+
+            // 1. Driving Mode Check
+            if (calculatedSpeed >= DRIVING_SPEED_THRESHOLD) {
+                newMode = 'DRIVING';
+                enableAI = true;
+            }
+            // 2. Walking Mode Check
+            else if (calculatedSpeed >= WALKING_MIN_SPEED && calculatedSpeed < DRIVING_SPEED_THRESHOLD && isNearRoad) {
+                 newMode = 'WALKING';
+                 enableAI = true;
+            }
+            // 3. Critical Alarm Check (Highest Priority)
+            if ((newMode === 'WALKING' || newMode === 'DRIVING') && (isInternalDanger || isCarDanger)) {
+                newMode = 'CRITICAL_ALARM';
+                if (isInternalDanger) dangerSource = `Internal Proximity (${internalProximity.toFixed(1)}m)`; // Internal takes priority if both active
+            }
+            // 4. Normal Mode (if speed is too low)
+            else if (calculatedSpeed < WALKING_MIN_SPEED) {
+                newMode = 'NORMAL';
+                enableAI = false;
+            }
+            
+            // --- Control AI/CV Loop ---
+            setAIDetectionLoop(enableAI);
+
+            // --- Update UI Indicators ---
+            roadDistanceIndicatorEl.textContent = isNearRoad 
+                ? `Road Proximity: Near Road (${roadDistance.toFixed(0)}m - High Traffic)`
+                : `Road Proximity: Away from Road (${roadDistance.toFixed(0)}m - Safe)`;
+            roadDistanceIndicatorEl.classList.toggle('font-bold', isNearRoad);
+            roadDistanceIndicatorEl.classList.toggle('text-yellow-700', isNearRoad);
+
+            speedValueEl.textContent = calculatedSpeed.toFixed(1);
+            proximityValueEl.textContent = internalProximity.toFixed(1);
+
+            // --- Handle Mode Changes & Alarm ---
+
+            // Handle Critical Alarm Trigger
+            if (newMode === 'CRITICAL_ALARM' && currentMode !== 'CRITICAL_ALARM') {
+                isAlarmActive = true;
+                collisionAlarmEl.style.display = 'flex';
+                // Hide camera when alarm is active
+                video.style.display = 'none';
+                canvas.style.display = 'none';
+
+                showToastNotification('CRITICAL SAFETY', `DANGER DETECTED (${dangerSource})! Locking screen.`, 'bg-red-800', 0);
+            } 
+            
+            // Handle Mode Change Notification
+            if (newMode !== currentMode) {
+                const oldMode = currentMode;
+                currentMode = newMode;
+                renderMode();
+
+                if (oldMode === 'NORMAL' && (newMode === 'WALKING' || newMode === 'DRIVING')) {
+                    showToastNotification('Safety Alert', `${newMode} Mode Activate ho gaya hai. Distractions band ho gayi.`, 'bg-red-600', 4000);
+                } else if ((oldMode === 'WALKING' || oldMode === 'DRIVING') && newMode === 'NORMAL') {
+                    showToastNotification('Safety Alert', `NORMAL Mode Activate ho gaya. Safe Mode OFF.`, 'bg-green-600', 4000);
+                }
+            }
+        }
+
+        function setAIDetectionLoop(enable) {
+            if (enable && !detectionLoopActive) {
+                aiStatusEl.textContent = 'ON (Waiting for object...)';
+                aiStatusEl.classList.remove('text-red-600');
+                aiStatusEl.classList.add('text-green-600');
+                detectionLoopActive = true;
+            } else if (!enable && detectionLoopActive) {
+                aiStatusEl.textContent = 'OFF (Not in Safe Mode)';
+                 aiStatusEl.classList.remove('text-green-600');
+                aiStatusEl.classList.add('text-red-600');
+                detectionLoopActive = false;
+            }
+        }
+
+        function renderMode() {
+            const config = MODE_CONFIG[currentMode];
+            currentModeEl.textContent = `${currentMode} MODE`;
+            Object.values(MODE_CONFIG).forEach(c => currentModeEl.classList.remove(c.color));
+            currentModeEl.classList.add(config.color);
+
+            safeModeIndicatorEl.textContent = config.indicator;
+            safeModeIndicatorEl.classList.remove('text-green-600', 'text-red-600', 'text-yellow-600');
+            if (currentMode === 'NORMAL') {
+                safeModeIndicatorEl.classList.add('text-green-600');
+            } else if (currentMode === 'WALKING') {
+                 safeModeIndicatorEl.classList.add('text-yellow-600');
+            } else {
+                 safeModeIndicatorEl.classList.add('text-red-600');
+            }
+        }
+
+        // Event Listener for SIMULATED Internal Proximity control
+        proximityInput.addEventListener('input', updateMode);
+
+        // --- Utility Functions ---
+
+        window.dismissAlarm = () => {
+             isAlarmActive = false;
+             collisionAlarmEl.style.display = 'none';
+             // Show camera feed again
+             video.style.display = 'block';
+             canvas.style.display = 'block';
+             updateMode(); // Re-evaluate mode after dismissal
+             showToastNotification('Alarm Dismissed', 'Road Guardian par wapis aa gaye.', 'bg-indigo-600', 3000);
+        }
+
+        function showMessageBox(title, content) {
+            document.getElementById('messageTitle').textContent = title;
+            document.getElementById('messageContent').innerHTML = content;
+            document.getElementById('messageBox').classList.remove('hidden');
+        }
+
+        function showToastNotification(title, message, colorClass = 'bg-indigo-600', duration = 4000) {
+            const container = document.getElementById('toastContainer');
+            const toast = document.createElement('div');
+            toast.className = `toast p-4 mb-3 rounded-lg shadow-xl text-white ${colorClass} font-semibold`;
+            toast.innerHTML = `<p class="text-sm font-bold">${title}</p><p class="text-xs mt-1">${message}</p>`;
+            container.appendChild(toast);
+            setTimeout(() => toast.classList.add('show'), 10);
+            if (duration > 0) {
+                setTimeout(() => {
+                    toast.classList.remove('show');
+                    setTimeout(() => container.removeChild(toast), 300);
+                }, 300 + duration); // Wait for transition
+            }
+        }
+
+        function simulateIncomingCall() {
+            if (isAlarmActive) {
+                showMessageBox('Action Blocked', 'Critical Alarm active hai. Saari distractions band hain.');
+                return;
+            }
+            const config = MODE_CONFIG[currentMode];
+            if (config.safeMode) {
+                if (autoReplyCooldown) {
+                    showToastNotification('System Blocked', 'Auto-reply roka gaya: Cooldown chal raha hai.', 'bg-gray-700', 3000);
+                    return;
+                }
+                autoReplyCooldown = true;
+                simulateCallBtn.disabled = true;
+                cooldownIndicatorEl.textContent = 'Auto-Reply Cooldown: 15s remaining...';
+                const cooldownStartTime = Date.now();
+                const cooldownTimer = setInterval(() => {
+                    const remaining = Math.ceil((COOLDOWN_DURATION_MS - (Date.now() - cooldownStartTime)) / 1000);
+                    if (remaining > 0) {
+                        cooldownIndicatorEl.textContent = `Auto-Reply Cooldown: ${remaining}s remaining...`;
+                    } else {
+                        clearInterval(cooldownTimer);
+                        autoReplyCooldown = false;
+                        simulateCallBtn.disabled = false;
+                        cooldownIndicatorEl.textContent = '';
+                        showToastNotification('System Ready', 'Auto-Reply dobara shuru ho gaya.', 'bg-green-600', 3000);
+                    }
+                }, 1000);
+                const modeText = currentMode === 'WALKING' ? 'Crossing Road' : 'Driving Vehicle';
+                showToastNotification('Auto-Reply Bheja Gaya', `SMS bheja gaya for mode: ${modeText}`, 'bg-red-600');
+                const messageTitle = `✅ Auto-Reply Bheja Gaya (${modeText})`;
+                const messageContent = `App ne incoming call ko rok diya aur yeh SMS reply automatically bheja:
+                                        <br><br>
+                                        <div class="p-3 bg-gray-100 rounded-md border border-gray-300 font-medium text-sm text-gray-800 italic">
+                                            "${autoReplyText}"
+                                        </div>
+                                        <br>
+                                        Distraction successfully kam kar di gayi!
+                                        `;
+                showMessageBox(messageTitle, messageContent);
+            } else {
+                showToastNotification('Call Aa Rahi Hai', 'Normal Mode: Phone baj raha hai!', 'bg-indigo-600');
+                const messageTitle = `📵 Incoming Call: Requires User Action`;
+                const messageContent = `Current mode **NORMAL** hai. Phone normal bajega. Safe Mode shuru nahi hua.`;
+                showMessageBox(messageTitle, messageContent);
+            }
+        }
+        simulateCallBtn.addEventListener('click', simulateIncomingCall);
+
+        // --- LIVE GPS and Camera Initialization ---
+        
+        function setupCamera() {
+            if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+                navigator.mediaDevices.getUserMedia({
+                    video: {
+                        facingMode: 'environment' // Prioritize rear camera for "car detection"
+                    }
+                }).then(stream => {
+                    video.srcObject = stream;
+                    video.addEventListener('loadeddata', () => {
+                        // Set canvas dimensions to match video stream
+                        canvas.width = video.videoWidth;
+                        canvas.height = video.videoHeight;
+                        // Start the detection loop
+                        detectObjects(); 
+                    });
+                }).catch(error => {
+                    console.error("Camera access denied or failed:", error);
+                    loadingTextEl.textContent = "Error: Camera access nahi mila.";
+                    showMessageBox('Camera Error', 'Live object detection ke liye camera access zaroori hai. Please allow.');
+                });
+            } else {
+                 loadingTextEl.textContent = "Error: Aapka browser camera support nahi karta.";
+                 showMessageBox('Camera Error', 'Aapka browser camera support nahi karta.');
+            }
+        }
+
+
+        function locationSuccess(position) {
+            const coords = position.coords;
+
+            // Update global state with LIVE data
+            userLatitude = coords.latitude;
+            userLongitude = coords.longitude;
+            // Speed must be multiplied to convert m/s to km/h
+            userSpeedKPH = (coords.speed || 0) * 3.6; 
+
+            speedValueEl.textContent = userSpeedKPH.toFixed(1);
+
+            // Run the safety logic AFTER getting new data.
+            updateMode();
+        }
+
+        function locationError(error) {
+            console.error('Geolocation Error:', error); 
+            // Handle GPS error gracefully
+        }
+
+        function init() {
+            // 1. Start loading the AI Model
+            loadModel();
+
+            // 2. Start Camera Feed
+            setupCamera();
+
+            // 3. Start GPS Tracking
+            if ('geolocation' in navigator) {
+                navigator.geolocation.watchPosition(
+                    locationSuccess,
+                    locationError,
+                    {
+                        enableHighAccuracy: true, 
+                        timeout: 10000,           
+                        maximumAge: 0             
+                    }
+                );
+            } else {
+                showMessageBox('Error', 'Geolocation is NOT supported by your browser.');
+            }
+
+            renderMode();
+        }
+
+        // Initialize the app logic
+        window.onload = init;
+
+    </script>
+
+</body>
+</html>
